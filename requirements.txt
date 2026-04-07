@@ -1,0 +1,15 @@
+torch>=2.1
+torchaudio>=2.1
+transformers>=4.37
+peft>=0.7
+datasets
+numpy
+scipy
+scikit-learn
+pyyaml
+tqdm
+wandb
+soundfile
+matplotlib
+moshi          # Mimi codec (for data preprocessing)
+silero-vad     # Voice activity detection (for data preprocessing)

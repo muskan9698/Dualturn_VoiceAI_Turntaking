@@ -1,0 +1,83 @@
+# Stage-1: Audio-Only Generative Pretraining (LoRA)
+#
+# Continuous Mimi features -> Qwen2.5 (LoRA) -> AudioAdapter -> DepthPredictor
+# Audio codebook prediction only (no text task).
+# Data: SWB (222h) + otoSpeech (231h) = 453h combined
+
+model:
+  qwen_model_name: Qwen/Qwen2.5-0.5B
+  lora_r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  num_codebooks: 8
+  codebook_size: 2049
+  hidden_dim: 896
+  depth_dim: 512
+
+  input_mode: continuous
+  mimi_feat_dim: 512
+
+  use_audio_adapter: true
+  audio_adapter_heads: 8
+  audio_adapter_ff_dim: 2048
+  audio_adapter_dropout: 0.1
+
+data:
+  swb_processed_dir: /home/shangeth/interspeech-research/data/switchboard_processed
+  swb_splits_path: /home/shangeth/interspeech-research/data/switchboard_splits.json
+  oto_processed_dir: /home/shangeth/interspeech-research/data/otospeech_processed
+  oto_splits_path: /home/shangeth/interspeech-research/data/splits.json
+  oto_metadata_path: /home/shangeth/interspeech-research/data/otospeech_metadata.json
+
+  window_frames: 375
+  hop_frames_train: 75
+  hop_frames_val: 375
+  channel_swap_prob: 0.5
+  soft_labels: true
+  sigma_before: 3.0
+  sigma_after: 1.0
+  max_text_tokens: 512
+
+training:
+  stage: stage2_dual_task
+  mode: dual_task
+
+  learning_rate: 3.0e-4
+  weight_decay: 0.01
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_eps: 1.0e-8
+  max_grad_norm: 1.0
+
+  warmup_steps: 500
+  scheduler_type: cosine
+
+  batch_size: 12
+  num_epochs: 10
+  max_steps: null
+  gradient_accumulation_steps: 1
+
+  weight_codebook: 1.0
+  weight_text: 0.0
+
+  codebook_weights: [1, 1, 1, 1, 1, 1, 1, 1]
+
+  eval_every_steps: 5000
+  save_every_steps: 10000
+  early_stopping_patience: 5
+
+  num_workers: 4
+  pin_memory: true
+  mixed_precision: true
+  seed: 42
+
+  log_every_steps: 50
+  log_perplexity: true
+  wandb_project: dualturn
+  wandb_run_name: stage1-audio
+  experiment_name: stage1_audio
+
+  checkpoint_dir: checkpoints/stage1/audio
+  log_dir: logs/stage1/audio
+  stage2_checkpoint: null

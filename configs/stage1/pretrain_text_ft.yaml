@@ -1,0 +1,84 @@
+# Stage-1: Text-Aware Full Fine-Tune (continuation from LoRA) -- for Model G
+#
+# Continues from text-aware LoRA checkpoint, merges LoRA into base,
+# unfreezes everything including LM head.
+# All 500M params trainable (vs 9M LoRA).
+# Lower LR (1e-5) and smaller batch to avoid catastrophic forgetting.
+
+model:
+  qwen_model_name: Qwen/Qwen2.5-0.5B
+  lora_r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  num_codebooks: 8
+  codebook_size: 2049
+  hidden_dim: 896
+  depth_dim: 512
+
+  input_mode: continuous
+  mimi_feat_dim: 512
+
+  use_audio_adapter: true
+  audio_adapter_heads: 8
+  audio_adapter_ff_dim: 2048
+  audio_adapter_dropout: 0.1
+
+data:
+  swb_processed_dir: data/switchboard_processed
+  swb_splits_path: data/switchboard_splits.json
+  oto_processed_dir: data/otospeech_processed
+  oto_splits_path: data/splits.json
+  oto_metadata_path: data/otospeech_metadata.json
+
+  window_frames: 375
+  hop_frames_train: 75
+  hop_frames_val: 375
+  channel_swap_prob: 0.5
+  soft_labels: true
+  sigma_before: 3.0
+  sigma_after: 1.0
+  max_text_tokens: 512
+
+training:
+  stage: stage2_dual_task
+  mode: dual_task
+  full_finetune: true
+
+  learning_rate: 1.0e-5
+  weight_decay: 0.01
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_eps: 1.0e-8
+  max_grad_norm: 1.0
+
+  warmup_steps: 200
+  scheduler_type: cosine
+
+  batch_size: 8
+  num_epochs: 5
+  max_steps: null
+  gradient_accumulation_steps: 2
+
+  weight_codebook: 1.0
+  weight_text: 1.0
+  codebook_weights: [1, 1, 1, 1, 1, 1, 1, 1]
+
+  eval_every_steps: 1000
+  save_every_steps: 1000
+  early_stopping_patience: 5
+
+  num_workers: 4
+  pin_memory: true
+  mixed_precision: true
+  seed: 42
+
+  log_every_steps: 50
+  log_perplexity: true
+  wandb_project: dualturn
+  wandb_run_name: stage1-text-ft
+  experiment_name: stage1_text_ft
+
+  checkpoint_dir: checkpoints/stage1/text_ft
+  log_dir: logs/stage1/text_ft
+  stage2_checkpoint: checkpoints/stage1/text/best.pt

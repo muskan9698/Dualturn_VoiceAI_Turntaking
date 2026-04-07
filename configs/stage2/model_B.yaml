@@ -1,0 +1,95 @@
+# Model B: A + auxiliary codebook loss retained in Stage-2
+#
+# Same as Model A but with codebook auxiliary loss as regularizer.
+# Tests whether retaining the generative objective during Stage-2 helps.
+
+model:
+  qwen_model_name: Qwen/Qwen2.5-0.5B
+  lora_r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  num_codebooks: 8
+  codebook_size: 2049
+  hidden_dim: 896
+  depth_dim: 512
+
+  input_mode: continuous
+  mimi_feat_dim: 512
+
+  use_audio_adapter: true
+  audio_adapter_heads: 8
+  audio_adapter_ff_dim: 2048
+  audio_adapter_dropout: 0.1
+
+data:
+  processed_dir: data/otospeech_processed
+  splits_path: data/splits.json
+  metadata_path: data/otospeech_metadata.json
+  swb_processed_dir: data/switchboard_processed
+  swb_splits_path: data/switchboard_splits.json
+  window_frames: 375
+  hop_frames_train: 75
+  hop_frames_val: 375
+  channel_swap_prob: 0.5
+  soft_labels: false
+  balanced_sampling: false
+  dynamic_window_sampling: true
+  event_label_width: 5
+
+training:
+  stage: stage3
+  label_mode: start_end
+
+  learning_rate: 3.0e-4
+  weight_decay: 0.01
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_eps: 1.0e-8
+  max_grad_norm: 1.0
+
+  warmup_steps: 500
+  scheduler_type: cosine
+
+  batch_size: 16
+  num_epochs: 15
+  max_steps: null
+  gradient_accumulation_steps: 1
+
+  weight_eot: 1.0
+  weight_hold: 1.0
+  weight_bot: 1.0
+  weight_bc: 1.0
+  weight_vad: 1.0
+  weight_codebook: 0.1
+
+  eot_pos_weight: 25.0
+  hold_pos_weight: 10.0
+  bot_pos_weight: 30.0
+  bc_pos_weight: 5.0
+
+  weight_fvad: 1.0
+  fvad_bins: [3, 6, 12, 25]
+
+  weight_end: 0.0
+  weight_start: 0.0
+  weight_shift: 0.0
+
+  eval_every_steps: 1000
+  save_every_steps: 2000
+  early_stopping_patience: 15
+
+  num_workers: 4
+  pin_memory: true
+  mixed_precision: true
+  seed: 42
+
+  log_every_steps: 10
+  log_perplexity: false
+  wandb_project: dualturn
+  wandb_run_name: model-B
+  experiment_name: model_B
+
+  checkpoint_dir: checkpoints/stage2/model_B
+  log_dir: logs/stage2/model_B
+  stage2_checkpoint: checkpoints/stage1/audio_ft/best.pt
