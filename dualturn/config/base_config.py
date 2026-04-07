@@ -204,6 +204,7 @@ class TrainingConfig:
     eval_every_steps: int = 500
     save_every_steps: int = 1000
     early_stopping_patience: int = 5  # Stop after N evals without improvement
+    max_val_batches: Optional[int] = None  # Limit val batches (None = full val set; useful for quick tests)
 
     # System
     num_workers: int = 4

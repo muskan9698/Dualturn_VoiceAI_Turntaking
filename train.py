@@ -33,6 +33,14 @@ def main():
         action="store_true",
         help="Resume from latest checkpoint in checkpoint_dir",
     )
+    parser.add_argument(
+        "--data-root",
+        type=str,
+        default=None,
+        help="Override root directory for all data paths in the config "
+             "(e.g. --data-root /mnt/data). Useful when your processed data "
+             "lives outside the repo without editing any YAML files.",
+    )
     args = parser.parse_args()
 
     # Load config
@@ -41,6 +49,24 @@ def main():
     print("=" * 70)
     print(f"\nLoading config: {args.config}")
     config = ExperimentConfig.from_yaml(args.config)
+
+    # Override data paths if --data-root is provided
+    if args.data_root:
+        data_root = Path(args.data_root)
+        print(f"Data root override: {data_root}")
+        dc = config.data
+        _path_fields = [
+            "processed_dir", "splits_path", "metadata_path",
+            "swb_processed_dir", "swb_splits_path",
+            "oto_processed_dir", "oto_splits_path", "oto_metadata_path",
+        ]
+        for field in _path_fields:
+            val = getattr(dc, field, None)
+            if val:
+                # Replace only the leading path component (e.g. "data/foo" -> "<root>/foo")
+                rel = Path(val).name if Path(val).parts[0] == "data" else Path(val)
+                new_val = str(data_root / Path(val).relative_to(Path(val).parts[0]))
+                setattr(dc, field, new_val)
 
     # Setup directories
     Path(config.training.checkpoint_dir).mkdir(parents=True, exist_ok=True)

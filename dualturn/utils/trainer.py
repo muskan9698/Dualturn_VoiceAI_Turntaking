@@ -748,6 +748,7 @@ class Trainer:
         """Validation for dual-task Stage 2: audio ppl on both datasets + text metrics on SWB."""
         self.model.eval()
         weight_text = getattr(self.config.training, 'weight_text', 1.0)
+        cb_weights = self._get_codebook_weights()
 
         if not hasattr(self, '_text_tokenizer'):
             from transformers import AutoTokenizer
@@ -763,8 +764,11 @@ class Trainer:
         cb_batch_count = 0
         all_ref_texts = []
         all_hyp_texts = []
+        max_val_batches = getattr(self.config.training, 'max_val_batches', None)
 
-        for batch in self.swb_val_loader:
+        for val_i, batch in enumerate(self.swb_val_loader):
+            if max_val_batches and val_i >= max_val_batches:
+                break
             codes_ch0 = batch["codes_ch0"].to(self.device)
             codes_ch1 = batch["codes_ch1"].to(self.device)
             mimi_feat_ch0 = batch["mimi_feat_ch0"].to(self.device)
@@ -816,7 +820,9 @@ class Trainer:
                     cb_loss_accum[k] = cb_loss_accum.get(k, 0.0) + v
             cb_batch_count += 1
 
-        for batch in self.oto_val_loader:
+        for val_i, batch in enumerate(self.oto_val_loader):
+            if max_val_batches and val_i >= max_val_batches:
+                break
             codes_ch0 = batch["codes_ch0"].to(self.device)
             codes_ch1 = batch["codes_ch1"].to(self.device)
             mimi_feat_ch0 = batch["mimi_feat_ch0"].to(self.device)
@@ -1050,7 +1056,10 @@ class Trainer:
         nonboundary_ce_sum = 0.0
         nonboundary_frame_count = 0
 
-        for batch in self.val_loader:
+        max_val_batches = getattr(self.config.training, 'max_val_batches', None)
+        for val_i, batch in enumerate(self.val_loader):
+            if max_val_batches and val_i >= max_val_batches:
+                break
             codes_ch0 = batch["codes_ch0"].to(self.device)
             codes_ch1 = batch["codes_ch1"].to(self.device)
 

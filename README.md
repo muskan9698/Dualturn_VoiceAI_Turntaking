@@ -89,6 +89,20 @@ otoSpeech is a gated dataset. To download it:
 bash scripts/prepare_data.sh
 ```
 
+> **Already have processed data elsewhere?**
+> The configs assume data lives at `data/` inside the repo root. If your data is in a different location you have two options:
+>
+> **Option A — symlink (simplest, zero config changes):**
+> ```bash
+> ln -s /path/to/your/data data
+> ```
+>
+> **Option B — `--data-root` flag (no filesystem changes):**
+> ```bash
+> python train.py --config configs/stage1/pretrain_audio.yaml --data-root /path/to/your/data
+> ```
+> This remaps all `data/...` paths in the config to `/path/to/your/data/...` without touching any files.
+
 ### Step-by-Step
 
 ```bash
