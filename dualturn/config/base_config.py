@@ -80,7 +80,7 @@ class ModelConfig:
 class DataConfig:
     """Data loading and augmentation hyperparameters."""
     # Paths
-    processed_dir: str = "data/otospeech_processed"
+    processed_dir: str = "data/otospeech_processed_npy"
     splits_path: str = "data/splits.json"
     metadata_path: str = "data/otospeech_metadata.json"
 
@@ -205,6 +205,9 @@ class TrainingConfig:
     save_every_steps: int = 1000
     early_stopping_patience: int = 5  # Stop after N evals without improvement
     max_val_batches: Optional[int] = None  # Limit val batches (None = full val set; useful for quick tests)
+    save_generated_audio: bool = False     # Save autoregressive audio samples each validation (Stage-1)
+    gen_context_frames: int = 125          # Context frames for generation (125 = 10s at 12.5Hz)
+    gen_gen_frames: int = 62              # Frames to generate (62 = ~5s at 12.5Hz)
 
     # System
     num_workers: int = 4

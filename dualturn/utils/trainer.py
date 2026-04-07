@@ -4,6 +4,7 @@ Main training loop for turn-taking model.
 Supports both Stage 2 (codebook prediction) and Stage 3 (shift classification).
 """
 
+import time
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -11,6 +12,7 @@ from torch.utils.data import DataLoader
 import numpy as np
 from pathlib import Path
 from typing import Dict, Any, Optional
+from tqdm import tqdm
 
 from dualturn.config.base_config import ExperimentConfig
 from dualturn.model import TurnTakingModel
@@ -56,7 +58,16 @@ class Trainer:
     def setup(self):
         """Initialize all components."""
         print("Setting up trainer...")
+        self._setup_mimi_decoder()
         self._setup_model()
+        # Re-init cuBLAS AFTER all model loading — transformers/PEFT/Mimi loading
+        # corrupts cuBLAS handles for certain matrix sizes (e.g. 512x512).
+        if torch.cuda.is_available():
+            _w = torch.randn(512, 512, device="cuda")
+            _x = torch.randn(1, 512, device="cuda")
+            _ = _x @ _w
+            torch.cuda.synchronize()
+            del _w, _x, _
         self._setup_data()
         self._setup_optimizer()
         self._setup_scheduler()
@@ -333,7 +344,7 @@ class Trainer:
             soft_labels=self.config.data.soft_labels,
             sigma_before=self.config.data.sigma_before,
             sigma_after=self.config.data.sigma_after,
-            processed_dir=getattr(self.config.data, 'oto_processed_dir', 'data/otospeech_processed'),
+            processed_dir=getattr(self.config.data, 'oto_processed_dir', 'data/otospeech_processed_npy'),
             splits_path=getattr(self.config.data, 'oto_splits_path', 'data/splits.json'),
             metadata_path=getattr(self.config.data, 'oto_metadata_path', 'data/otospeech_metadata.json'),
             label_mode="start_end",
@@ -370,7 +381,7 @@ class Trainer:
             soft_labels=self.config.data.soft_labels,
             sigma_before=self.config.data.sigma_before,
             sigma_after=self.config.data.sigma_after,
-            processed_dir=getattr(self.config.data, 'oto_processed_dir', 'data/otospeech_processed'),
+            processed_dir=getattr(self.config.data, 'oto_processed_dir', 'data/otospeech_processed_npy'),
             splits_path=getattr(self.config.data, 'oto_splits_path', 'data/splits.json'),
             metadata_path=getattr(self.config.data, 'oto_metadata_path', 'data/otospeech_metadata.json'),
             label_mode="start_end",
@@ -480,20 +491,58 @@ class Trainer:
         else:
             print("  WandB disabled")
 
+    def _setup_mimi_decoder(self):
+        """Preload Mimi decoder if audio generation is enabled. Must be called before training."""
+        self._mimi_decoder = None
+        should_generate = (
+            getattr(self.config.training, 'save_generated_audio', False)
+            and self.config.training.stage in ("stage2_dual_task", "stage2_dual_task_ft")
+        )
+        if not should_generate:
+            return
+        try:
+            from moshi.models.loaders import get_mimi, MIMI_NAME, DEFAULT_REPO
+            import huggingface_hub
+            print("  Loading Mimi decoder for audio generation...")
+            mimi_path = huggingface_hub.hf_hub_download(DEFAULT_REPO, MIMI_NAME)
+            # Load on CPU — loading Mimi on CUDA corrupts cuBLAS handles for other models.
+            # Codes are moved to CPU before decoding; CPU decode is fast enough.
+            mimi = get_mimi(mimi_path, device="cpu")
+            mimi.eval()
+            self._mimi_decoder = mimi
+            print("  Mimi decoder ready (on CPU).")
+        except Exception as e:
+            print(f"  [WARNING] Could not load Mimi decoder, audio generation disabled: {e}")
+
     def train(self):
         """Main training loop."""
-        print(f"Starting training from epoch {self.current_epoch}, step {self.global_step}")
+        max_steps = self.config.training.max_steps
+        if max_steps is None:
+            if self.config.training.stage == "stage2_dual_task":
+                steps_per_epoch = len(self.oto_train_loader) + len(self.swb_train_loader)
+            else:
+                steps_per_epoch = len(self.train_loader)
+            max_steps = steps_per_epoch * self.config.training.num_epochs
+
+        self._pbar = tqdm(
+            total=max_steps,
+            initial=self.global_step,
+            desc=f"Epoch 1/{self.config.training.num_epochs}",
+            unit="step",
+            dynamic_ncols=True,
+            smoothing=0.3,
+        )
+
+        tqdm.write(f"Starting training from epoch {self.current_epoch}, step {self.global_step}")
 
         for epoch in range(self.current_epoch, self.config.training.num_epochs):
             self.current_epoch = epoch
-            print(f"\n{'='*70}")
-            print(f"Epoch {epoch+1}/{self.config.training.num_epochs}")
-            print(f"{'='*70}")
+            self._pbar.set_description(f"Epoch {epoch+1}/{self.config.training.num_epochs}")
 
             self._train_epoch(epoch)
 
             # End-of-epoch validation
-            print(f"\nEnd-of-epoch validation...")
+            tqdm.write(f"\nEnd-of-epoch validation...")
             if self.config.training.stage == "stage2_dual_task":
                 val_metrics = self._validate_dual_task()
             else:
@@ -509,23 +558,24 @@ class Trainer:
                 self.patience_counter += 1
 
             self._save_checkpoint("latest.pt")
-            print(f"Patience: {self.patience_counter}/{self.config.training.early_stopping_patience}")
+            tqdm.write(f"Patience: {self.patience_counter}/{self.config.training.early_stopping_patience}")
 
             if self.patience_counter >= self.config.training.early_stopping_patience:
-                print(f"\nEarly stopping at epoch {epoch+1}")
+                tqdm.write(f"\nEarly stopping at epoch {epoch+1}")
                 break
 
         # Save final checkpoint
         self._save_checkpoint("final.pt")
+        self._pbar.close()
 
         if self.use_wandb:
             import wandb
             wandb.finish()
 
-        print(f"\n{'='*70}")
-        print(f"Training complete!")
-        print(f"Best metric: {self.best_metric:.4f}")
-        print(f"{'='*70}")
+        tqdm.write(f"\n{'='*70}")
+        tqdm.write(f"Training complete!")
+        tqdm.write(f"Best metric: {self.best_metric:.4f}")
+        tqdm.write(f"{'='*70}")
 
     def _train_epoch(self, epoch: int):
         """Train for one epoch."""
@@ -583,6 +633,8 @@ class Trainer:
                 self.optimizer.zero_grad()
 
                 self.global_step += 1
+                if hasattr(self, '_pbar') and self._pbar is not None:
+                    self._pbar.update(1)
 
                 # Logging
                 if self.global_step % self.config.training.log_every_steps == 0:
@@ -590,7 +642,7 @@ class Trainer:
 
                 # Validation + checkpointing
                 if self.global_step % self.config.training.eval_every_steps == 0:
-                    print(f"\n  Validation (step {self.global_step})...")
+                    tqdm.write(f"\n  Validation (step {self.global_step})...")
                     val_metrics = self._validate()
                     self._log_metrics(val_metrics, prefix="val")
 
@@ -601,9 +653,9 @@ class Trainer:
                         self.patience_counter = 0
                     else:
                         self.patience_counter += 1
-                        print(f"  Patience: {self.patience_counter}/{self.config.training.early_stopping_patience}")
+                        tqdm.write(f"  Patience: {self.patience_counter}/{self.config.training.early_stopping_patience}")
                         if self.patience_counter >= self.config.training.early_stopping_patience:
-                            print(f"\n  Early stopping at step {self.global_step}")
+                            tqdm.write(f"\n  Early stopping at step {self.global_step}")
                             return
 
                     # Save latest
@@ -612,7 +664,7 @@ class Trainer:
 
             # Check max_steps
             if self.config.training.max_steps is not None and self.global_step >= self.config.training.max_steps:
-                print(f"\nReached max_steps={self.config.training.max_steps}")
+                tqdm.write(f"\nReached max_steps={self.config.training.max_steps}")
                 return
 
     def _train_step_stage2(self, batch):
@@ -681,12 +733,14 @@ class Trainer:
                     self.scheduler.step()
                 self.optimizer.zero_grad()
                 self.global_step += 1
+                if hasattr(self, '_pbar') and self._pbar is not None:
+                    self._pbar.update(1)
 
                 if self.global_step % self.config.training.log_every_steps == 0:
                     self._log_training_step(loss_dict, loss.item() * self.config.training.gradient_accumulation_steps)
 
                 if self.global_step % self.config.training.eval_every_steps == 0:
-                    print(f"\n  Validation (step {self.global_step})...")
+                    tqdm.write(f"\n  Validation (step {self.global_step})...")
                     val_metrics = self._validate_dual_task()
                     self._log_metrics(val_metrics, prefix="val")
                     improved = self._check_improvement(val_metrics)
@@ -695,16 +749,16 @@ class Trainer:
                         self.patience_counter = 0
                     else:
                         self.patience_counter += 1
-                        print(f"  Patience: {self.patience_counter}/{self.config.training.early_stopping_patience}")
+                        tqdm.write(f"  Patience: {self.patience_counter}/{self.config.training.early_stopping_patience}")
                         if self.patience_counter >= self.config.training.early_stopping_patience:
-                            print(f"\n  Early stopping at step {self.global_step}")
+                            tqdm.write(f"\n  Early stopping at step {self.global_step}")
                             return
                     self._save_checkpoint("latest.pt")
                     self.model.train()
 
             step += 1
             if self.config.training.max_steps is not None and self.global_step >= self.config.training.max_steps:
-                print(f"\nReached max_steps={self.config.training.max_steps}")
+                tqdm.write(f"\nReached max_steps={self.config.training.max_steps}")
                 return
 
     def _get_codebook_weights(self):
@@ -883,6 +937,10 @@ class Trainer:
         metrics["combined_metric"] = combined
         # Model selection uses audio_ppl only (see _check_improvement)
 
+        # Decode predicted codebook tokens with Mimi and log to wandb
+        if self.use_wandb or getattr(self.config.training, 'save_generated_audio', False):
+            self._generate_and_log_audio()
+
         return metrics
 
     @staticmethod
@@ -908,6 +966,120 @@ class Trainer:
                     prev = temp
             total_errors += dp[m]
         return total_errors / max(total_ref_words, 1)
+
+    @torch.no_grad()
+    def _generate_and_log_audio(self, num_samples: int = 2, **kwargs):
+        """
+        Decode predicted codebook tokens from a val forward pass with Mimi.
+
+        No autoregressive loop. Runs the same teacher-forced forward pass that
+        training uses, takes argmax of logits to get predicted codebook indices,
+        and decodes both predicted and ground truth with Mimi for comparison.
+
+        Saves stereo WAVs (ch0=left/user, ch1=right/agent) and logs to wandb.
+        """
+        if self._mimi_decoder is None:
+            return
+
+        try:
+            self._generate_and_log_audio_inner(num_samples)
+        except Exception as e:
+            print(f"  [gen] Audio generation failed (non-fatal): {e}")
+
+    def _generate_and_log_audio_inner(self, num_samples: int = 2):
+        import torchaudio
+
+        mimi = self._mimi_decoder  # on CPU
+        MIMI_SR = 24_000
+        save_dir = Path(self.config.training.checkpoint_dir) / "generated_audio"
+        save_dir.mkdir(parents=True, exist_ok=True)
+
+        wandb_audios = {}
+        sample_count = 0
+
+        def decode_codes(codes):
+            """[1, T, 8] codebook indices -> [T_samples] audio on CPU."""
+            c = codes.cpu().long().permute(0, 2, 1)  # [1, 8, T]
+            audio = mimi.decode(c)
+            if audio.dim() == 3:
+                audio = audio.squeeze(1)
+            return audio.squeeze(0)  # [T_samples]
+
+        for batch in self.oto_val_loader:
+            if sample_count >= num_samples:
+                break
+
+            mf0 = batch.get("mimi_feat_ch0")
+            mf1 = batch.get("mimi_feat_ch1")
+            codes0 = batch["codes_ch0"]
+            codes1 = batch["codes_ch1"]
+
+            if mf0 is None:
+                break
+
+            # Skip batches that are mostly silence
+            vad0 = batch.get("vad_ch0", torch.zeros(1))
+            vad1 = batch.get("vad_ch1", torch.zeros(1))
+            speech_ratio = ((vad0 > 0.5).float().mean() + (vad1 > 0.5).float().mean()) / 2
+            if speech_ratio < 0.2:
+                continue
+
+            mf0 = mf0.to(self.device)
+            mf1 = mf1.to(self.device)
+            codes0 = codes0.to(self.device)
+            codes1 = codes1.to(self.device)
+
+            # Same forward pass as training — codebook prediction with teacher forcing
+            outputs = self.model(
+                codes_ch0=codes0, codes_ch1=codes1,
+                mode="codebook",
+                mimi_feat_ch0=mf0, mimi_feat_ch1=mf1,
+            )
+
+            # Argmax of logits -> predicted codes [B, T-1, 8]
+            pred_codes0 = outputs["logits_ch0"].argmax(dim=-1)
+            pred_codes1 = outputs["logits_ch1"].argmax(dim=-1)
+            B = pred_codes0.shape[0]
+
+            for b in range(min(B, num_samples - sample_count)):
+                step_tag = f"step{self.global_step:06d}"
+
+                # Decode ground truth
+                gt_audio0 = decode_codes(codes0[b:b+1])
+                gt_audio1 = decode_codes(codes1[b:b+1])
+                min_len = min(gt_audio0.shape[0], gt_audio1.shape[0])
+                gt_stereo = torch.stack([gt_audio0[:min_len], gt_audio1[:min_len]])
+                gt_path = save_dir / f"{step_tag}_sample{sample_count}_gt.wav"
+                torchaudio.save(str(gt_path), gt_stereo, MIMI_SR)
+
+                # Decode predicted
+                pred_audio0 = decode_codes(pred_codes0[b:b+1])
+                pred_audio1 = decode_codes(pred_codes1[b:b+1])
+                min_len = min(pred_audio0.shape[0], pred_audio1.shape[0])
+                pred_stereo = torch.stack([pred_audio0[:min_len], pred_audio1[:min_len]])
+                pred_path = save_dir / f"{step_tag}_sample{sample_count}_pred.wav"
+                torchaudio.save(str(pred_path), pred_stereo, MIMI_SR)
+
+                print(f"  [gen] Saved: {gt_path.name} + {pred_path.name}")
+
+                if self.use_wandb:
+                    import wandb
+                    wandb_audios[f"gen/sample{sample_count}_gt"] = wandb.Audio(
+                        gt_stereo.T.numpy(), sample_rate=MIMI_SR,
+                        caption="Ground truth (left=ch0/user, right=ch1/agent)",
+                    )
+                    wandb_audios[f"gen/sample{sample_count}_pred"] = wandb.Audio(
+                        pred_stereo.T.numpy(), sample_rate=MIMI_SR,
+                        caption="Predicted (left=ch0/user, right=ch1/agent)",
+                    )
+
+                sample_count += 1
+                if sample_count >= num_samples:
+                    break
+
+        if wandb_audios and self.use_wandb:
+            import wandb
+            wandb.log(wandb_audios, step=self.global_step)
 
     def _get_mimi_features(self, batch):
         """Extract continuous Mimi features from batch if available."""
@@ -1277,39 +1449,40 @@ class Trainer:
         return metrics
 
     def _log_training_step(self, loss_dict, total_loss):
-        """Log training step to console and WandB."""
+        """Update progress bar and log to WandB."""
         lr = self.optimizer.param_groups[0]["lr"]
-
-        parts = [f"[Step {self.global_step}] loss={total_loss:.4f}"]
 
         task_keys = [
             ("loss_eot", "eot"), ("loss_hold", "hold"), ("loss_bot", "bot"),
             ("loss_bc", "bc"), ("loss_vad", "vad"), ("loss_fvad", "fvad"),
             ("loss_codebook", "cb"),
         ]
-        loss_parts = []
+
+        postfix = {"loss": f"{total_loss:.4f}"}
+
         for key, short in task_keys:
             if key in loss_dict:
                 fmt = ".2f" if key == "loss_codebook" else ".4f"
-                loss_parts.append(f"{short}={loss_dict[key]:{fmt}}")
-        if loss_parts:
-            parts.append(" | " + " ".join(loss_parts))
+                postfix[short] = f"{loss_dict[key]:{fmt}}"
 
         if "loss_codebook" in loss_dict:
             ppl = compute_perplexity(loss_dict["loss_codebook"] / 2.0)
-            parts.append(f" | ppl={ppl:.1f}")
+            postfix["ppl"] = f"{ppl:.1f}"
 
-        # Dual-task specific logging
         if "loss_audio" in loss_dict:
-            parts.append(f" | audio={loss_dict['loss_audio']:.2f}")
-            parts.append(f" | a_ppl={loss_dict.get('audio_ppl', 0):.1f}")
+            postfix["audio"] = f"{loss_dict['loss_audio']:.2f}"
+            postfix["a_ppl"] = f"{loss_dict.get('audio_ppl', 0):.1f}"
         if "loss_text" in loss_dict:
-            parts.append(f" | text={loss_dict['loss_text']:.2f}")
-            parts.append(f" | t_ppl={loss_dict.get('text_ppl', 0):.1f}")
-            parts.append(f" | t_acc={loss_dict.get('text_token_acc', 0):.3f}")
+            postfix["text"] = f"{loss_dict['loss_text']:.2f}"
+            postfix["t_ppl"] = f"{loss_dict.get('text_ppl', 0):.1f}"
 
-        parts.append(f" | lr={lr:.2e}")
-        print("".join(parts))
+        postfix["lr"] = f"{lr:.2e}"
+
+        if hasattr(self, '_pbar') and self._pbar is not None:
+            self._pbar.set_postfix(postfix, refresh=True)
+        else:
+            parts = [f"[Step {self.global_step}]"] + [f"{k}={v}" for k, v in postfix.items()]
+            print(" | ".join(parts))
 
         if self.use_wandb:
             import wandb
@@ -1397,7 +1570,7 @@ class Trainer:
         if self.use_wandb:
             import wandb
             wandb_dict = {"val/epoch": self.current_epoch}
-            # Log key metrics only (skip per-channel breakdowns)
+            # Stage-3 classification metrics
             wandb_keys = [
                 "loss", "loss_eot", "loss_hold", "loss_bot", "loss_bc",
                 "loss_vad", "loss_fvad", "loss_codebook", "perplexity",
@@ -1406,13 +1579,18 @@ class Trainer:
                 "eot_precision", "hold_precision", "bot_precision", "bc_precision",
                 "eot_recall", "hold_recall", "bot_recall", "bc_recall",
                 "vad_acc", "fvad_auc", "fvad_acc",
+                # Stage-1 dual-task metrics
+                "audio_ppl", "audio_ppl_swb", "audio_ppl_oto",
+                "audio_loss_swb", "audio_loss_oto",
+                "text_ppl", "text_loss", "text_token_acc", "text_wer",
+                "combined_metric",
             ]
             for key in wandb_keys:
                 if key in metrics:
                     wandb_dict[f"val/{key}"] = metrics[key]
             for key, val in metrics.items():
                 if key.startswith("codebooks/"):
-                    wandb_dict[key] = val
+                    wandb_dict[f"val/{key}"] = val
             if hasattr(self.model, 'layer_weights'):
                 weights = torch.softmax(self.model.layer_weights, dim=0).detach().cpu().numpy()
                 for i, w in enumerate(weights):

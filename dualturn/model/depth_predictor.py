@@ -162,6 +162,69 @@ class SequentialMLPDepthPredictor(nn.Module):
 
         return logits
 
+    def generate_channel(
+        self,
+        context: torch.Tensor,
+        temperature: float = 1.0,
+    ) -> torch.Tensor:
+        """
+        Autoregressive codebook generation for one channel (no teacher forcing).
+
+        Uses torch.matmul with contiguous transposed weights to avoid the
+        cublasSgemm path (broken in PyTorch 2.10+cu128 for non-contiguous tensors).
+        Training uses the normal nn.Linear forward which is unaffected.
+
+        Args:
+            context: [B, T, depth_dim] projected hidden states for T frames to generate
+            temperature: sampling temperature (1.0 = multinomial, low -> greedy)
+
+        Returns:
+            codes: [B, T, 8] sampled codebook indices (int64)
+        """
+        B, T, _ = context.shape
+        sampled_codes = torch.zeros(B, T, self.num_codebooks, dtype=torch.long, device=context.device)
+        conditioning_sum = torch.zeros_like(context)
+
+        # Pre-extract contiguous transposed weights to avoid non-contiguous cublasSgemm path.
+        # nn.Linear stores weight as [out, in]; .t().contiguous() gives [in, out] contiguous
+        # so torch.matmul(x, w_t) uses cublasGemmEx instead of the broken cublasSgemm.
+        if not self.per_codebook_heads:
+            mlp_w0 = self.mlp[0].weight.t().contiguous()  # [depth_dim, depth_dim]
+            mlp_b0 = self.mlp[0].bias
+            mlp_w2 = self.mlp[2].weight.t().contiguous()  # [depth_dim, vocab_size]
+            mlp_b2 = self.mlp[2].bias
+
+        for k in range(self.num_codebooks):
+            mlp_input = context + conditioning_sum
+
+            if self.per_codebook_heads:
+                # shared_feat and cb_heads also need the contiguous fix
+                sf_w = self.shared_feat[0].weight.t().contiguous()
+                sf_b = self.shared_feat[0].bias
+                features = torch.nn.functional.gelu(torch.matmul(mlp_input, sf_w) + sf_b)
+                cb_w = self.cb_heads[k].weight.t().contiguous()
+                cb_b = self.cb_heads[k].bias
+                logits_k = torch.matmul(features, cb_w) + cb_b
+            else:
+                # Manual MLP forward: Linear -> GELU -> Linear, using contiguous weights
+                h = torch.matmul(mlp_input, mlp_w0) + mlp_b0
+                h = torch.nn.functional.gelu(h)
+                logits_k = torch.matmul(h, mlp_w2) + mlp_b2
+
+            # Cast to float32 — multinomial does not support bfloat16/float16
+            logits_f32 = logits_k.float()
+            logits_f32 = torch.nan_to_num(logits_f32, nan=0.0, posinf=1.0, neginf=-1.0)
+            probs = torch.softmax(logits_f32 / max(temperature, 1e-6), dim=-1)
+            flat = probs.view(B * T, self.codebook_size)
+            sampled = torch.multinomial(flat, num_samples=1).view(B, T)
+            sampled_codes[:, :, k] = sampled
+
+            if k < self.num_codebooks - 1:
+                cb_emb_k = self.conditioning_embeds[k](sampled)
+                conditioning_sum = conditioning_sum + cb_emb_k
+
+        return sampled_codes
+
     def count_parameters(self) -> int:
         """Count trainable parameters."""
         return sum(p.numel() for p in self.parameters() if p.requires_grad)

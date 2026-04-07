@@ -25,9 +25,9 @@ model:
   audio_adapter_dropout: 0.1
 
 data:
-  swb_processed_dir: data/switchboard_processed
+  swb_processed_dir: data/switchboard_processed_npy
   swb_splits_path: data/switchboard_splits.json
-  oto_processed_dir: data/otospeech_processed
+  oto_processed_dir: data/otospeech_processed_npy
   oto_splits_path: data/splits.json
   oto_metadata_path: data/otospeech_metadata.json
 
@@ -67,6 +67,7 @@ training:
   eval_every_steps: 1000
   save_every_steps: 1000
   early_stopping_patience: 5
+  save_generated_audio: true
 
   num_workers: 4
   pin_memory: true

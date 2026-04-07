@@ -69,6 +69,7 @@ training:
   eval_every_steps: 5000
   save_every_steps: 10000
   early_stopping_patience: 5
+  save_generated_audio: true
 
   num_workers: 4
   pin_memory: true
