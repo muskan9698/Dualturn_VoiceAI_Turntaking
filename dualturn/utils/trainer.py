@@ -524,9 +524,13 @@ class Trainer:
                 steps_per_epoch = len(self.train_loader)
             max_steps = steps_per_epoch * self.config.training.num_epochs
 
+        # If global_step > max_steps it's a fresh run loading from a different
+        # checkpoint (e.g. LoRA → full-finetune), so start the bar from 0.
+        # If global_step <= max_steps it's resuming mid-run, show remaining progress.
+        pbar_initial = self.global_step if self.global_step <= max_steps else 0
         self._pbar = tqdm(
             total=max_steps,
-            initial=self.global_step,
+            initial=pbar_initial,
             desc=f"Epoch 1/{self.config.training.num_epochs}",
             unit="step",
             dynamic_ncols=True,

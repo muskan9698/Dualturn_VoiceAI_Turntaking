@@ -93,4 +93,4 @@ training:
 
   checkpoint_dir: checkpoints/stage2/model_A
   log_dir: logs/stage2/model_A
-  stage2_checkpoint: checkpoints/stage1/audio_ft/best.pt
+  stage2_checkpoint: checkpoints/stage1/audio/best.pt
