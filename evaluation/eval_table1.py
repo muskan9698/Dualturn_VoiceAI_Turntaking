@@ -103,14 +103,15 @@ def extract_table1_row(results_5class, results_antic, X_test, y_test,
     }
 
 
-def evaluate_model(model_id, model_info, device, max_val=None, dataset="swb"):
+def evaluate_model(model_id, model_info, device, max_val=None, dataset="swb",
+                   data_dir_override=None, checkpoint_override=None):
     """Run full evaluation for one model."""
-    ckpt_path = REPO_ROOT / model_info["checkpoint"]
+    ckpt_path = Path(checkpoint_override) if checkpoint_override else REPO_ROOT / model_info["checkpoint"]
     if not ckpt_path.exists():
         print(f"\n  [{model_id}] Checkpoint not found: {ckpt_path}")
         return None
 
-    data_dir, splits_path = get_data_paths(dataset)
+    data_dir, splits_path = get_data_paths(dataset, data_dir=data_dir_override)
     ds_label = "Switchboard" if dataset == "swb" else "otoSpeech"
 
     note = model_info.get("note", "")
@@ -227,6 +228,10 @@ def main():
                         help="Model IDs to evaluate (e.g. B C D). Default: all available.")
     parser.add_argument("--max-val", type=int, default=None,
                         help="Limit val sessions (for quick testing)")
+    parser.add_argument("--data-dir", default=None,
+                        help="Path to data directory (default: <repo_root>/data)")
+    parser.add_argument("--checkpoint", default=None,
+                        help="Override checkpoint path for the selected model (absolute path)")
     args = parser.parse_args()
 
     ds_label = "Switchboard" if args.dataset == "swb" else "otoSpeech"
@@ -242,7 +247,7 @@ def main():
         if mid not in MODEL_REGISTRY:
             print(f"  Unknown model ID: {mid}")
             continue
-        ckpt = REPO_ROOT / MODEL_REGISTRY[mid]["checkpoint"]
+        ckpt = Path(args.checkpoint) if (args.checkpoint and len(model_ids) == 1) else REPO_ROOT / MODEL_REGISTRY[mid]["checkpoint"]
         if ckpt.exists():
             available.append(mid)
         else:
@@ -258,7 +263,9 @@ def main():
 
     for mid in available:
         result = evaluate_model(mid, MODEL_REGISTRY[mid], args.device,
-                                args.max_val, dataset=args.dataset)
+                                args.max_val, dataset=args.dataset,
+                                data_dir_override=args.data_dir,
+                                checkpoint_override=args.checkpoint)
         if result is None:
             continue
         row, row_core8, full = result

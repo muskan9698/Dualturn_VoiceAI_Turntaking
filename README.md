@@ -187,6 +187,12 @@ python train.py --config configs/stage2/model_A.yaml
 
 ## Evaluation
 
+Run all eval scripts from the repo root with `python -m` (this puts the repo root on `sys.path` so the `evaluation` package is importable):
+
+```bash
+cd dualturn   # repo root
+```
+
 ### Reproduce All Paper Results
 
 ```bash
@@ -197,22 +203,44 @@ bash scripts/eval_all.sh --device cuda
 
 ```bash
 # Table 1: Agent action prediction (5-class wF1, BC F1, Anticipation)
-python evaluation/eval_table1.py --models A B C D E F G --device cuda
+python -m evaluation.eval_table1 --models A B C D E F G --device cuda
 
 # Table 2: VAP protocol frame-level (S/H, S/L, S-P, BC-P)
-python evaluation/eval_table2.py --models A E --device cuda
+python -m evaluation.eval_table2 --models A E --device cuda
 
 # Table 3: Word-level turn prediction (AUC, EER)
-python evaluation/eval_table3.py --models A --device cuda
+python -m evaluation.eval_table3 --models A --device cuda
 
 # VAP baseline comparison
-python evaluation/eval_vap_baseline.py --device cuda
-
-# Figure 2: Anticipation plot
-python evaluation/plot_anticipation.py
+python -m evaluation.eval_vap_baseline --device cuda
 ```
 
 Results are saved to `results/table1/`, `results/table2/`, `results/table3/`.
+
+### Common Options
+
+All eval scripts share these flags:
+
+| Flag | Description | Scripts |
+|:-----|:------------|:--------|
+| `--models A B ...` | Model IDs to evaluate (default: all available) | all |
+| `--device cuda` | Device (`cuda` or `cpu`) | all |
+| `--data-dir /path/to/data` | Data directory if not at `<repo>/data/` | all |
+| `--checkpoint /path/to/best.pt` | Override checkpoint path for a single model | table1–3 |
+| `--transcript-dir /path/to/transcripts` | Switchboard word-level transcript directory | table3 only |
+
+**Example — evaluate a specific checkpoint with data in a custom location:**
+```bash
+python -m evaluation.eval_table1 --models A --device cuda \
+  --data-dir /path/to/data \
+  --checkpoint /path/to/checkpoints/model_A/best.pt
+
+# Table 3 also needs transcripts (word-level alignments from LDC Switchboard release)
+python -m evaluation.eval_table3 --models A --device cuda \
+  --data-dir /path/to/data \
+  --checkpoint /path/to/checkpoints/model_A/best.pt \
+  --transcript-dir /path/to/switchboard/transcripts
+```
 
 ## Architecture
 

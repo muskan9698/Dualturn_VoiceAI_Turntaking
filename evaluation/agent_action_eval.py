@@ -58,27 +58,62 @@ FEAT_SUBSETS = {
 }
 
 
-DATASET_PATHS = {
-    "swb": {
-        "processed": REPO_ROOT / "data" / "switchboard_processed",
-        "splits": REPO_ROOT / "data" / "switchboard_splits.json",
-    },
-    "oto": {
-        "processed": REPO_ROOT / "data" / "otospeech_processed",
-        "splits": REPO_ROOT / "data" / "splits.json",
-    },
-}
-
-
-def get_data_paths(dataset="swb"):
-    if dataset not in DATASET_PATHS:
-        raise ValueError(f"Unknown dataset '{dataset}', choose from: {list(DATASET_PATHS)}")
-    d = DATASET_PATHS[dataset]
+def get_data_paths(dataset="swb", data_dir=None):
+    base = Path(data_dir) if data_dir else REPO_ROOT / "data"
+    paths = {
+        "swb": {
+            "processed": base / "switchboard_processed_npy",
+            "splits": base / "switchboard_splits.json",
+        },
+        "oto": {
+            "processed": base / "otospeech_processed_npy",
+            "splits": base / "splits.json",
+        },
+    }
+    if dataset not in paths:
+        raise ValueError(f"Unknown dataset '{dataset}', choose from: {list(paths)}")
+    d = paths[dataset]
     return d["processed"], d["splits"]
 
 
 def _subset_indices(subset_name):
     return [SIGNAL_NAMES.index(n) for n in FEAT_SUBSETS[subset_name]]
+
+
+# --- Session data loading ---
+
+class NpyDir:
+    """Wraps a per-session directory of .npy files to look like an npz dict."""
+    def __init__(self, path):
+        self._path = Path(path)
+        self._cache = {}
+
+    def __contains__(self, key):
+        return (self._path / f"{key}.npy").exists()
+
+    def __getitem__(self, key):
+        if key not in self._cache:
+            self._cache[key] = np.load(str(self._path / f"{key}.npy"))
+        return self._cache[key]
+
+    def close(self):
+        self._cache.clear()
+
+
+def _session_exists(data_dir, sid):
+    """Check if session data exists as .npz or per-session directory."""
+    return (data_dir / f"{sid}.npz").exists() or (data_dir / sid).is_dir()
+
+
+def _load_session(data_dir, sid):
+    """Load session data from either a .npz file or a per-session npy directory."""
+    npz_path = data_dir / f"{sid}.npz"
+    if npz_path.exists():
+        return np.load(str(npz_path), allow_pickle=True)
+    npy_dir = data_dir / sid
+    if npy_dir.is_dir():
+        return NpyDir(npy_dir)
+    return None
 
 
 # --- Model loading & inference ---
@@ -388,10 +423,9 @@ def process_sessions(model, input_mode, session_ids, device, label="",
     all_antic_events = []
 
     for si, sid in enumerate(session_ids):
-        npz_path = data_dir / f"{sid}.npz"
-        if not npz_path.exists():
+        npz = _load_session(data_dir, sid)
+        if npz is None:
             continue
-        npz = np.load(str(npz_path), allow_pickle=True)
         if input_mode == "continuous" and "mimi_feat_ch0" not in npz:
             npz.close()
             continue

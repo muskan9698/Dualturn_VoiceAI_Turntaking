@@ -37,7 +37,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import roc_auc_score, f1_score, balanced_accuracy_score
 
-from evaluation.agent_action_eval import load_model as _load_model
+from evaluation.agent_action_eval import load_model as _load_model, _session_exists, _load_session
 from evaluation.agent_action_eval import run_inference as _run_inference
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -323,19 +323,18 @@ def evaluate_lr_per_task(task_features, fitted):
 # Session processing
 # ===================================================================
 
-def process_sessions(model, input_mode, session_ids, device, label=""):
+def process_sessions(model, input_mode, session_ids, device, label="", processed_dir=None):
     """Run inference + event extraction on a list of sessions.
     Returns accumulated task_features dict."""
     task_features = {k: ([], []) for k in TASK_NAMES}
     skipped = 0
+    _processed = Path(processed_dir) if processed_dir else SWB_PROCESSED
 
     for i, sid in enumerate(session_ids):
-        npz_path = SWB_PROCESSED / f"{sid}.npz"
-        if not npz_path.exists():
+        npz = _load_session(_processed, sid)
+        if npz is None:
             skipped += 1
             continue
-
-        npz = np.load(npz_path, allow_pickle=True)
 
         if input_mode == "continuous" and "mimi_feat_ch0" not in npz:
             skipped += 1
@@ -377,7 +376,15 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--max-val", type=int, default=None)
     parser.add_argument("--max-test", type=int, default=None)
+    parser.add_argument("--data-dir", default=None,
+                        help="Path to data directory (default: <repo_root>/data)")
+    parser.add_argument("--checkpoint", default=None,
+                        help="Override checkpoint path for the selected model (absolute path)")
     args = parser.parse_args()
+
+    data_root = Path(args.data_dir) if args.data_dir else REPO_ROOT / "data"
+    swb_processed = data_root / "switchboard_processed_npy"
+    swb_splits = data_root / "switchboard_splits.json"
 
     print("=" * 70)
     print("  Table 2: VAP Protocol -- Frame-Level Evaluation")
@@ -385,12 +392,12 @@ def main():
     print("  Scoring: LR probe (fit on val, eval on test)")
     print("=" * 70)
 
-    with open(SWB_SPLITS) as f:
+    with open(swb_splits) as f:
         splits_data = json.load(f)
     val_ids = sorted(s for s, sp in splits_data["splits"].items()
-                     if sp == "val" and (SWB_PROCESSED / f"{s}.npz").exists())
+                     if sp == "val" and _session_exists(swb_processed, s))
     test_ids = sorted(s for s, sp in splits_data["splits"].items()
-                      if sp == "test" and (SWB_PROCESSED / f"{s}.npz").exists())
+                      if sp == "test" and _session_exists(swb_processed, s))
     if args.max_val:
         val_ids = val_ids[:args.max_val]
     if args.max_test:
@@ -413,7 +420,7 @@ def main():
             continue
         info = MODEL_REGISTRY[model_id]
         name = info["name"]
-        ckpt_path = REPO_ROOT / info["checkpoint"]
+        ckpt_path = Path(args.checkpoint) if args.checkpoint else REPO_ROOT / info["checkpoint"]
         if not ckpt_path.exists():
             print(f"\n  [{model_id}] Checkpoint not found: {ckpt_path}")
             continue
@@ -428,7 +435,8 @@ def main():
         # -- Val: extract features + fit LR --
         print(f"\n  Processing val ({len(val_ids)} sessions)...")
         val_features = process_sessions(model, input_mode, val_ids, args.device,
-                                        label=f"{model_id}-val")
+                                        label=f"{model_id}-val",
+                                        processed_dir=swb_processed)
         print(f"\n  Fitting LR on val...")
         fitted = fit_lr_per_task(val_features)
         del val_features
@@ -436,7 +444,8 @@ def main():
         # -- Test: extract features + evaluate --
         print(f"\n  Processing test ({len(test_ids)} sessions)...")
         test_features = process_sessions(model, input_mode, test_ids, args.device,
-                                         label=f"{model_id}-test")
+                                         label=f"{model_id}-test",
+                                         processed_dir=swb_processed)
         print(f"\n  Evaluating on test...")
         results = evaluate_lr_per_task(test_features, fitted)
         all_model_results[model_id] = {"name": name, "results": results}

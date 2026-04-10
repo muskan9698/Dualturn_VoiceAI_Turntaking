@@ -45,6 +45,7 @@ from sklearn.metrics import roc_auc_score, roc_curve, balanced_accuracy_score
 
 from evaluation.agent_action_eval import load_model as _load_model
 from evaluation.agent_action_eval import run_inference as _run_inference
+from evaluation.agent_action_eval import _session_exists, _load_session
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -119,17 +120,18 @@ def _clean_word(raw):
     return cleaned.lower() if cleaned else None
 
 
-def _find_transcript_dir(session_id):
+def _find_transcript_dir(session_id, transcript_dir=None):
     num = int(session_id.replace("sw", ""))
     subdir = str(num // 100)
-    sess_dir = TRANSCRIPT_DIR / subdir / str(num)
+    base = Path(transcript_dir) if transcript_dir else TRANSCRIPT_DIR
+    sess_dir = base / subdir / str(num)
     return sess_dir if sess_dir.exists() else None
 
 
-def parse_session_words(session_id):
+def parse_session_words(session_id, transcript_dir=None):
     """Parse word-level transcripts for both channels.
     Returns list of word dicts sorted by start time."""
-    sess_dir = _find_transcript_dir(session_id)
+    sess_dir = _find_transcript_dir(session_id, transcript_dir=transcript_dir)
     if sess_dir is None:
         return None
 
@@ -345,7 +347,8 @@ def heuristic_scores(sigs):
 # Session processing
 # ===================================================================
 
-def process_sessions(model, input_mode, session_ids, device, label=""):
+def process_sessions(model, input_mode, session_ids, device, label="",
+                     processed_dir=None, transcript_dir=None):
     """Run inference + word labeling on sessions.
 
     Returns:
@@ -356,18 +359,19 @@ def process_sessions(model, input_mode, session_ids, device, label=""):
     labels = []
     skipped = 0
 
+    _processed = Path(processed_dir) if processed_dir else SWB_PROCESSED
     for i, sid in enumerate(session_ids):
-        npz_path = SWB_PROCESSED / f"{sid}.npz"
-        if not npz_path.exists():
+        npz = _load_session(_processed, sid)
+        if npz is None:
             skipped += 1
             continue
 
-        words = parse_session_words(sid)
+        words = parse_session_words(sid, transcript_dir=transcript_dir)
         if words is None:
             skipped += 1
+            npz.close()
             continue
 
-        npz = np.load(npz_path, allow_pickle=True)
         if input_mode == "continuous" and "mimi_feat_ch0" not in npz:
             skipped += 1
             npz.close()
@@ -602,7 +606,18 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--max-val", type=int, default=None)
     parser.add_argument("--max-test", type=int, default=None)
+    parser.add_argument("--data-dir", default=None,
+                        help="Path to data directory (default: <repo_root>/data)")
+    parser.add_argument("--checkpoint", default=None,
+                        help="Override checkpoint path for the selected model (absolute path)")
+    parser.add_argument("--transcript-dir", default=None,
+                        help="Path to Switchboard word transcripts directory (default: <data-dir>/switchboard/transcripts)")
     args = parser.parse_args()
+
+    data_root = Path(args.data_dir) if args.data_dir else REPO_ROOT / "data"
+    swb_processed = data_root / "switchboard_processed_npy"
+    swb_splits = data_root / "switchboard_splits.json"
+    transcript_dir = Path(args.transcript_dir) if args.transcript_dir else data_root / "switchboard" / "transcripts"
 
     print("=" * 75)
     print("  Table 3: Word-Level Turn Prediction (Wang et al. / TurnGPT Protocol)")
@@ -610,12 +625,12 @@ def main():
     print("  Approaches: EOT | 9 heuristics | LR probe")
     print("=" * 75)
 
-    with open(SWB_SPLITS) as f:
+    with open(swb_splits) as f:
         splits_data = json.load(f)
     val_ids = sorted(s for s, sp in splits_data["splits"].items()
-                     if sp == "val" and (SWB_PROCESSED / f"{s}.npz").exists())
+                     if sp == "val" and _session_exists(swb_processed, s))
     test_ids = sorted(s for s, sp in splits_data["splits"].items()
-                      if sp == "test" and (SWB_PROCESSED / f"{s}.npz").exists())
+                      if sp == "test" and _session_exists(swb_processed, s))
     if args.max_val:
         val_ids = val_ids[:args.max_val]
     if args.max_test:
@@ -631,7 +646,7 @@ def main():
             continue
         info = MODEL_REGISTRY[model_id]
         name = info["name"]
-        ckpt_path = REPO_ROOT / info["checkpoint"]
+        ckpt_path = Path(args.checkpoint) if args.checkpoint else REPO_ROOT / info["checkpoint"]
         if not ckpt_path.exists():
             print(f"\n  [{model_id}] Checkpoint not found: {ckpt_path}")
             continue
@@ -646,7 +661,8 @@ def main():
         # -- Val split: collect + fit LR --
         print(f"\n  Processing val ({len(val_ids)} sessions)...")
         val_sigs, val_labels = process_sessions(
-            model, input_mode, val_ids, args.device, label=f"{model_id}-val")
+            model, input_mode, val_ids, args.device, label=f"{model_id}-val",
+            processed_dir=swb_processed, transcript_dir=transcript_dir)
 
         print(f"\n  Fitting LR on val ({len(val_labels)} words)...")
         val_feats = [s["feat_vec"] for s in val_sigs]
@@ -656,7 +672,8 @@ def main():
         # -- Test split: collect + evaluate --
         print(f"\n  Processing test ({len(test_ids)} sessions)...")
         test_sigs, test_labels = process_sessions(
-            model, input_mode, test_ids, args.device, label=f"{model_id}-test")
+            model, input_mode, test_ids, args.device, label=f"{model_id}-test",
+            processed_dir=swb_processed, transcript_dir=transcript_dir)
 
         labels_arr = np.array(test_labels)
         N = len(labels_arr)
