@@ -121,12 +121,12 @@ python -m dualturn.data.extract_mimi_features --dataset otospeech
 python -m dualturn.data.extract_mimi_features --dataset switchboard
 
 # Step 5: Generate labels
-python -m dualturn.data.add_start_end_labels data/otospeech_processed
-python -m dualturn.data.add_start_end_labels data/switchboard_processed
+python -m dualturn.data.add_start_end_labels data/otospeech_processed_npy
+python -m dualturn.data.add_start_end_labels data/switchboard_processed_npy
 python -m dualturn.data.relabel_context_aware --dataset both
 
-# Step 6: Create train/val/test splits
-python -m dualturn.data.create_splits
+# Step 6: Create train/val/test splits (otoSpeech + Switchboard)
+python -m dualturn.data.create_splits --dataset both
 ```
 
 ### Switchboard Setup

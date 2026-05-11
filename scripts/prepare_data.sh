@@ -58,15 +58,15 @@ python -m dualturn.data.extract_mimi_features --dataset switchboard
 echo ""
 echo "[Step 5/6] Generating labels..."
 echo "  Adding start/end labels..."
-python -m dualturn.data.add_start_end_labels data/otospeech_processed
-python -m dualturn.data.add_start_end_labels data/switchboard_processed
+python -m dualturn.data.add_start_end_labels data/otospeech_processed_npy
+python -m dualturn.data.add_start_end_labels data/switchboard_processed_npy
 echo "  Generating context-aware labels (EOT/HOLD/BOT/BC)..."
 python -m dualturn.data.relabel_context_aware --dataset both
 
-# Step 6: Create train/val/test splits
+# Step 6: Create train/val/test splits (otoSpeech + Switchboard)
 echo ""
 echo "[Step 6/6] Creating data splits..."
-python -m dualturn.data.create_splits
+python -m dualturn.data.create_splits --dataset both
 
 echo ""
 echo "=============================================="
@@ -74,7 +74,16 @@ echo "Data preparation complete!"
 echo "=============================================="
 echo ""
 echo "Processed data is in:"
-echo "  data/otospeech_processed/"
-echo "  data/switchboard_processed/"
+echo "  data/otospeech_processed_npy/"
+echo "  data/switchboard_processed_npy/"
+echo ""
+echo "Splits:"
+echo "  data/splits.json                (otoSpeech)"
+echo "  data/switchboard_splits.json    (Switchboard)"
 echo ""
 echo "Next: Train Stage-1 with 'bash scripts/train_stage1.sh'"
+echo ""
+echo "To (re)publish HuggingFace datasets:"
+echo "  python -m dualturn.data.build_hf_dataset --dataset both --out-root /tmp/hf_build --verify"
+echo "  # add --push --repo-suffix=-staging  for staging dry-run"
+echo "  # add --push --confirm-overwrite     to replace canonical (anyreach-ai/dualturn-{otospeech,switchboard}-turn-taking)"

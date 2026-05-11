@@ -1,7 +1,12 @@
-# Data and checkpoints (too large for git)
-data/
-checkpoints/
-results/
+# Data and checkpoints (too large for git).
+# Anchored with leading / so we only match top-level dirs, not
+# dualturn/data/ or baselines/vap/vap/data/ (Python packages).
+/data/
+/checkpoints/
+/results/
+
+# Vendored baseline binaries
+baselines/vap/example/checkpoints/
 
 # Python
 __pycache__/
@@ -30,3 +35,4 @@ logs/
 
 # Environment variables (contains HF token)
 .env
+session_logs/
