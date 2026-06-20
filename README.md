@@ -8,8 +8,8 @@ This repo is a fork of [DualTurn](https://github.com/anyreachai/dualturn) with a
 pipeline integration — wiring DualTurn's turn-taking prediction into a full ASR → LLM → TTS voice
 agent.
 
-> Part of a larger project: [Turn-Taking in Voice AI Calls](https://github.com/muskan9698/turn-taking-voice-ai)
-> See the [VAP-Realtime side of this comparison here](https://github.com/muskan9698/vap-realtime-turntaking).
+> Part of a larger project: [Turn-Taking in Voice AI Calls](https://github.com/muskan9698/Voice-AI-Turn-Taking-Implementation)
+> See the [VAP-Realtime side of this comparison here](https://github.com/muskan9698/VAP-Realtime_VoiceAI_Turntaking).
 
 ## What is DualTurn
 
