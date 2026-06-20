@@ -13,3 +13,5 @@ soundfile
 matplotlib
 moshi          # Mimi codec (for data preprocessing)
 silero-vad     # Voice activity detection (for data preprocessing)
+onnxruntime-gpu==1.21.0
+nvidia-cudnn-cu12
