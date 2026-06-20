@@ -35,4 +35,7 @@ logs/
 
 # Environment variables (contains HF token)
 .env
-session_logs/
+session_logs/*.onnx
+*.bin
+*.pt
+*.wav
